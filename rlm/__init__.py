@@ -16,7 +16,9 @@ import atexit
 import contextvars
 import glob as _glob
 import json
+import math
 import os
+import secrets
 import select
 import shutil
 import subprocess
@@ -75,6 +77,8 @@ def default_subcall(prompt: str, max_tokens: int) -> tuple[str, dict]:
     r = _CTX.llm.complete(messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens,
                           task="rlm_subcall", purpose="rlm.subcall")
     u = r.usage
+    if u is None:  # host lane gave text but no usage: keep the text
+        return r.text or "", {}
     return r.text or "", {"prompt_tokens": u.input_tokens, "completion_tokens": u.output_tokens,
                           "cost_usd": u.cost_usd}
 
@@ -141,10 +145,14 @@ class Session:
             f.write(json.dumps({"ts": time.time(), "event": event, **data}) + "\n")
 
     def _spawn(self) -> None:
-        self.proc = subprocess.Popen(sandbox_argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, bufsize=1)
-        if self.context is not None:
-            self._request({"type": "load", "context": self.context}, time.monotonic() + 120)
+        try:
+            self.proc = subprocess.Popen(sandbox_argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            if self.context is not None:
+                self._request({"type": "load", "context": self.context}, time.monotonic() + 120)
+        except (OSError, RuntimeError) as exc:  # no kernel, or one that never loaded `context`: don't keep it
+            self.kill()
+            raise RuntimeError(f"sandbox kernel failed to start: {type(exc).__name__}: {exc}") from None
 
     def kill(self) -> None:
         if self.proc and self.proc.poll() is None:
@@ -159,20 +167,31 @@ class Session:
                 raise TimeoutError
             ready, _, _ = select.select([self.proc.stdout], [], [], min(left, 1.0))
             if ready:
-                line = self.proc.stdout.readline()
-                if not line:
-                    raise RuntimeError("sandbox kernel exited")
-                return json.loads(line)
+                try:
+                    line = self.proc.stdout.readline()  # invalid UTF-8 raises UnicodeDecodeError (a ValueError)
+                    if not line:
+                        raise RuntimeError("sandbox kernel exited")
+                    msg = json.loads(line)
+                    if not (isinstance(msg, dict) and ((msg.get("type") == "done" and isinstance(msg.get("stdout") or "", str)) or (
+                            msg.get("type") == "llm" and "id" in msg and isinstance(msg.get("prompts"), list)
+                            and all(isinstance(p, str) for p in msg["prompts"])))):
+                        raise ValueError("wrong shape")
+                    return msg
+                except ValueError:  # torn, junk or wrong-shaped line: the protocol stream is unusable
+                    raise RuntimeError("sandbox kernel sent a malformed protocol line") from None
 
     def _send(self, msg: dict) -> None:
         self.proc.stdin.write(json.dumps(msg) + "\n")
         self.proc.stdin.flush()
 
     def _request(self, msg: dict, deadline: float) -> dict:
-        self._send(msg)
+        tok = secrets.token_hex(8)  # a done that doesn't echo it is stale or forged: the stream is off by one
+        self._send({**msg, "tok": tok})
         while True:
             reply = self._read(deadline)
             if reply["type"] == "done":
+                if reply.get("tok") != tok:
+                    raise RuntimeError("sandbox kernel sent an out-of-sequence reply")
                 return reply
             self._send(self._serve_llm(reply))
 
@@ -189,13 +208,28 @@ class Session:
             return {"type": "llm_result", "id": req["id"], "error":
                     f"prompt of {big} chars exceeds RLM_MAX_PROMPT_CHARS={lim['max_prompt_chars']}; "
                     "split the slice into smaller chunks"}
+        try:
+            max_tokens = min(int(req.get("max_tokens") or lim["subcall_max_tokens"]), 32_000)
+            if max_tokens < 1:
+                raise ValueError("below 1")
+        except (TypeError, ValueError, OverflowError) as exc:  # model code controls this value
+            return {"type": "llm_result", "id": req["id"], "error":
+                    f"max_tokens must be a positive integer ({type(exc).__name__}); omit it or pass a number"}
         self.stats["subcalls"] += len(prompts)
-        max_tokens = min(int(req.get("max_tokens") or lim["subcall_max_tokens"]), 32_000)
 
         def one(prompt: str):
             t0 = time.monotonic()
             try:
                 text, usage = self.subcall(prompt, max_tokens)
+                text = text or ""  # no text / no usage must not sink the batch
+                if not isinstance(text, str):
+                    raise TypeError(f"subcall returned {type(text).__name__}, not text")
+                usage = {k: usage[k] if k == "cost_usd" else int(usage[k]) for k in ("prompt_tokens", "completion_tokens", "cost_usd")
+                         if isinstance(usage, dict) and isinstance(usage.get(k), (int, float))
+                         and not isinstance(usage[k], bool)
+                         and not (isinstance(usage[k], float) and not math.isfinite(usage[k]))
+                         and usage[k] >= 0
+                         and (k == "cost_usd" or usage[k] % 1 == 0)}  # finite, non-negative; token counts whole
             except Exception as exc:  # one failed slice must not sink the batch
                 text, usage = f"[llm_query error: {type(exc).__name__}: {exc}]", {}
             self.log("subcall", prompt_chars=len(prompt), output_chars=len(text),
@@ -207,8 +241,8 @@ class Session:
             out = [f.result() for f in [pool.submit(contextvars.copy_context().run, one, pr) for pr in prompts]]
         for p, (_, usage) in zip(prompts, out):
             self.stats["subcall_prompt_chars"] += len(p)
-            self.stats["prompt_tokens"] += usage.get("prompt_tokens", 0)
-            self.stats["completion_tokens"] += usage.get("completion_tokens", 0)
+            self.stats["prompt_tokens"] += usage.get("prompt_tokens") or 0
+            self.stats["completion_tokens"] += usage.get("completion_tokens") or 0
         return {"type": "llm_result", "id": req["id"], "results": [t for t, _ in out]}
 
     def load(self, paths, task_id: str = "default") -> dict:
@@ -227,11 +261,12 @@ class Session:
     def exec(self, code: str) -> dict:
         lim = self.lim
         with self.lock:
-            if self.proc is None or self.proc.poll() is not None:
-                self._spawn()
             t0 = time.monotonic()
             before = dict(self.stats)
             try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self._spawn()
+                    t0 = time.monotonic()  # a slow reload doesn't eat the cell budget
                 reply = self._request({"type": "exec", "code": code}, t0 + lim["cell_timeout_s"])
             except TimeoutError:
                 self.kill()
@@ -239,7 +274,7 @@ class Session:
                 reply = {"stdout": "", "final": None, "error":
                          f"cell exceeded {lim['cell_timeout_s']}s and was killed; kernel restarted "
                          "with `context` reloaded, other variables are gone"}
-            except RuntimeError as exc:
+            except (RuntimeError, BrokenPipeError) as exc:
                 self.kill()
                 self.stats["restarts"] += 1
                 reply = {"stdout": "", "final": None, "error": f"{exc}; kernel restarted, variables lost"}
