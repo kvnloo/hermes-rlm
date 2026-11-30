@@ -45,7 +45,7 @@ async def main(prompt: str) -> None:
         await agent.initialize(PROTOCOL_VERSION)
         session = await agent.new_session(cwd=os.getcwd(), mcp_servers=[],
                                           **{"ai.prime.rlm/runtime-v1": runtime})
-        resp = await agent.prompt(session_id=session.session_id, prompt=[text_block(prompt)])
+        resp = await agent.prompt(session_id=session.session_id, prompt=[text_block("")])
         closed = await agent.close_session(session.session_id)
         for r in (closed, resp):
             meta = getattr(r, "field_meta", None) or getattr(r, "_meta", None) or {}
