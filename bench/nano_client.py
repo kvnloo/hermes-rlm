@@ -20,7 +20,7 @@ class Client:
         self.text = []
 
     async def session_update(self, session_id, update, **kwargs):
-        if getattr(update, "session_update", None) == "agent_message_chunk":
+        if getattr(update, "session_update", None) == "x":
             self.text.append(update.content.text)
 
     def __getattr__(self, name):  # accept any other client callback
