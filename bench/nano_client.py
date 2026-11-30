@@ -43,7 +43,7 @@ async def main(prompt: str) -> None:
     async with spawn_agent_process(client, os.environ.get("NANO_RLM_BIN", "rlm"), "--acp",
                                    transport_kwargs={"limit": 64 * 1024 * 1024}) as (agent, _p):
         await agent.initialize(PROTOCOL_VERSION)
-        session = await agent.new_session(cwd=os.getcwd(), mcp_servers=[],
+        session = await agent.new_session(cwd=os.getcwd(), mcp_servers=None,
                                           **{"ai.prime.rlm/runtime-v1": runtime})
         resp = await agent.prompt(session_id=session.session_id, prompt=[text_block(prompt)])
         closed = await agent.close_session(session.session_id)
