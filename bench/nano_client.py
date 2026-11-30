@@ -35,7 +35,7 @@ async def main(prompt: str) -> None:
         "provider": {"base_url": os.environ["NANO_BASE_URL"], "api_key": os.environ["NANO_API_KEY"],
                      "headers": {}},
         "policy": json.loads(os.environ.get("NANO_POLICY", "{}")), "system_prompt_path": None,
-        "append_to_system_prompt": None, "skills": ["edit"], "kernel_env": {}, "search_api_key": None,
+        "append_to_system_prompt": None, "skills": [], "kernel_env": {}, "search_api_key": None,
     }
     client = Client()
     t0 = time.monotonic()
