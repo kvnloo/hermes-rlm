@@ -48,7 +48,7 @@ async def main(prompt: str) -> None:
         resp = await agent.prompt(session_id=session.session_id, prompt=[text_block(prompt)])
         closed = await agent.close_session(session.session_id)
         for r in (closed, resp):
-            meta = getattr(r, "field_meta", None) or getattr(r, "_meta", None) or {}
+            meta = getattr(r, "_meta", None) or getattr(r, "field_meta", None) or {}
             if isinstance(meta, dict) and meta.get("ai.prime.rlm/session-v1"):
                 snap = meta["ai.prime.rlm/session-v1"]
                 break
