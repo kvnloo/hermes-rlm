@@ -31,7 +31,7 @@ class Client:
 
 async def main(prompt: str) -> None:
     runtime = {
-        "session_id": f"bench-{int(time.time())}", "model": os.environ["NANO_MODEL"],
+        "session_id": "bench", "model": os.environ["NANO_MODEL"],
         "provider": {"base_url": os.environ["NANO_BASE_URL"], "api_key": os.environ["NANO_API_KEY"],
                      "headers": {}},
         "policy": json.loads(os.environ.get("NANO_POLICY", "{}")), "system_prompt_path": None,
