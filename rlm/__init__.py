@@ -281,6 +281,7 @@ class Session:
                 attempt = self.stats["subcalls"]
                 self.stats["subcall_prompt_chars"] += len(prompt)
                 t0, status, text, usage = time.monotonic(), "ok", "", {}
+                reason = None
                 try:
                     if self.subcall is None:
                         text, usage = await default_subcall(
@@ -295,6 +296,9 @@ class Session:
                         self.stats["cost_usd"] += cost
                     else:
                         self.stats["cost_unknown"] += 1
+                    if not text.strip():
+                        status, reason = "error", "empty child completion"
+                        return f"[llm_query error: {reason}]"
                     return text
                 except asyncio.CancelledError:
                     status = "cancelled"
@@ -315,7 +319,8 @@ class Session:
                              output_chars=len(text), ms=int((time.monotonic() - t0) * 1000),
                              prompt_tokens=usage.get("prompt_tokens", 0),
                              completion_tokens=usage.get("completion_tokens", 0),
-                             cost_usd=usage.get("cost_usd"))
+                             cost_usd=usage.get("cost_usd"),
+                             **({"reason": reason} if reason else {}))
 
         tasks = [asyncio.create_task(one(p)) for p in prompts]
         try:
