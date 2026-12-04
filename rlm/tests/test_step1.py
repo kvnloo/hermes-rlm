@@ -265,6 +265,28 @@ def test_host_lane_uses_async_api_task_timeout_and_token_cap(make_session):
     assert all(c['messages'][0]['role'] == 'system' for c in calls)
 
 
+@pytest.mark.parametrize('completion', ['', None, ' \n'], ids=['empty', 'none', 'blank'])
+def test_empty_child_completion_is_logged_as_error(make_session, completion):
+    async def complete(**kwargs):
+        return SimpleNamespace(text=completion, usage=SimpleNamespace(
+            input_tokens=3, output_tokens=0, cost_usd=0.01))
+
+    ctx = SimpleNamespace(llm=SimpleNamespace(acomplete=complete),
+                          get_config=lambda key, default=None: default)
+    s = make_session(ctx=ctx)
+    out = s.exec("print(llm_query('PING'))")
+    attempts = [json.loads(line) for line in s.log_path.read_text().splitlines()
+                if json.loads(line)['event'] == 'subcall']
+    assert [a['status'] for a in attempts] == ['error']
+    assert attempts[0]['reason'] == 'empty child completion'
+    assert attempts[0]['output_chars'] == len(completion or '')
+    assert out['stdout'].strip() == '[llm_query error: empty child completion]'
+    assert out['subcalls_this_cell'] == 1
+    assert s.stats['prompt_tokens'] == 3
+    assert s.stats['cost_usd'] == 0.01
+    assert s.stats['cost_unknown'] == 0
+
+
 def test_cancel_preserves_completed_usage_and_skips_queued_work(make_session):
     second_started, cancel = threading.Event(), threading.Event()
 
