@@ -23,6 +23,7 @@ import select
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import warnings
@@ -153,6 +154,7 @@ class Session:
         self.log_path = log_dir / f"{digest}.jsonl"
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.proc: subprocess.Popen | None = None
+        self._stderr = tempfile.TemporaryFile()  # sandbox stderr, surfaced if the kernel dies
         self.context = None
         self.sources = {}
         self.last_validated_final = None
@@ -166,9 +168,11 @@ class Session:
             f.write(json.dumps({"ts": time.time(), "event": event, **data}) + "\n")
 
     def _spawn(self, deadline=None) -> None:
+        self._stderr.seek(0)
+        self._stderr.truncate()
         self.proc = subprocess.Popen(sandbox_argv(allow_unsandboxed=self.allow_unsandboxed),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, bufsize=0)
+                                     stderr=self._stderr, bufsize=0)
         self._read_buffer = b""
         os.set_blocking(self.proc.stdin.fileno(), False)
         if self.context is not None:
@@ -203,7 +207,11 @@ class Session:
             if ready:
                 chunk = os.read(self.proc.stdout.fileno(), 65536)
                 if not chunk:
-                    raise RuntimeError("sandbox kernel exited")
+                    proc = self.proc
+                    proc.wait()
+                    self._stderr.seek(0)
+                    err = self._stderr.read(2000).decode(errors="replace").strip()
+                    raise RuntimeError("sandbox kernel exited" + (f": {err}" if err else ""))
                 self._read_buffer += chunk
 
     def _send(self, msg: dict, deadline: float) -> None:
@@ -346,7 +354,9 @@ class Session:
             try:
                 self._spawn()
             except BaseException:
+                # A failed load must not leave a context that makes later cells/FinalGate look loaded.
                 self.kill()
+                self.context, self.sources = None, {}
                 raise
         chars = sum(len(t) for t in corpus.values())
         self.log("load", paths=paths, files=len(corpus), chars=chars, skipped_binary=skipped)

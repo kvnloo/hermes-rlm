@@ -196,3 +196,13 @@ def test_source_key_budget_replacement_keeps_last_content(tmp_path):
     assert rlm.load_corpus(paths, 4) == ({'z.txt': 'new!'}, 0)
     with pytest.raises(ValueError, match='RLM_MAX_CORPUS_CHARS=3'):
         rlm.load_corpus(paths, 3)
+
+
+def test_failed_spawn_rolls_back_context_and_surfaces_stderr(session, monkeypatch):
+    # A kernel that exits at once (e.g. bwrap refusing user namespaces) must fail the load loudly,
+    # leave no half-loaded context behind, and carry the sandbox stderr in the error.
+    argv = [sys.executable, "-c", "import sys; sys.stderr.write('bwrap: No permissions to create new namespace'); sys.exit(1)"]
+    monkeypatch.setattr(rlm, "sandbox_argv", lambda allow_unsandboxed=False: argv)
+    with pytest.raises(RuntimeError, match="No permissions to create new namespace"):
+        session.load([str(session.corpus_dir)])
+    assert session.context is None and session.sources == {} and session.proc is None
