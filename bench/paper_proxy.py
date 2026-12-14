@@ -109,6 +109,10 @@ class Router:
                     {"id": m, "object": "model", "owned_by": "paper-bench"} for m in (root, sub)]}).encode())
 
             def do_POST(self):
+                if not self.path.endswith("/chat/completions"):
+                    # e.g. Hermes' Ollama probe POST /root/api/show: 404 before any ledger/trace/upstream work.
+                    self.reply(404, b'{"error":{"message":"not found"}}')
+                    return
                 try:
                     body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     role = router.role(self.path, self.headers.get("X-ACP-Agent-Session-ID"))
